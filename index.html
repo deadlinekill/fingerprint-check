@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Отпечаток браузера</title>
+<style>
+/* Одна колонка: сверху отпечаток и признаки защиты, ниже карточки с таблицами «что видно → значение» */
+:root{
+  --bg:#f2f4f6; --panel:#ffffff; --fg:#17202a; --muted:#5d6a77; --line:#dce2e8;
+  --accent:#1f62d0; --ok:#17733a; --bad:#c42b2b; --chip-ok:#dcf5e4; --chip-bad:#fde8e8;
+  --sans:"Segoe UI",system-ui,-apple-system,Roboto,sans-serif;
+  --mono:"Cascadia Code",Consolas,"SF Mono",Menlo,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#0f1418; --panel:#161d23; --fg:#e4eaf0; --muted:#8c99a6; --line:#28323b;
+    --accent:#6ea8ff; --ok:#4cc27a; --bad:#ff7b72; --chip-ok:#12301d; --chip-bad:#3a181a; color-scheme:dark}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 var(--sans)}
+.wrap{max-width:920px;margin:0 auto;padding-block:32px 48px;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));
+  display:grid;gap:16px}
+header{display:grid;gap:12px}
+h1{font-size:28px;line-height:1.2;margin:0;letter-spacing:-.01em;text-wrap:balance}
+.lead{margin:0;color:var(--muted);max-width:68ch}
+.fp{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;background:var(--panel);
+  border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.label{font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}
+.fp code{font:600 20px/1.2 var(--mono);color:var(--accent);word-break:break-all}
+.fp .score{color:var(--muted);font-size:14px}
+.fp button{margin-left:auto}
+button{font:inherit;font-size:14px;padding:6px 12px;border-radius:8px;border:1px solid var(--line);
+  background:var(--panel);color:var(--fg);cursor:pointer}
+button:hover{border-color:var(--accent)}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.signs{display:flex;flex-wrap:wrap;gap:8px}
+.chip{font-size:13px;padding:4px 10px;border-radius:999px}
+.chip.ok{background:var(--chip-ok);color:var(--ok)}
+.chip.bad{background:var(--chip-bad);color:var(--bad)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:4px 16px 8px;min-width:0}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin:12px 0 4px;font-weight:600}
+dl{margin:0}
+.row{display:grid;grid-template-columns:minmax(150px,250px) minmax(0,1fr);gap:2px 16px;padding:9px 0;border-top:1px solid var(--line)}
+dl .row:first-child{border-top:0}
+dt{font-weight:600}
+dt small{display:block;font-weight:400;color:var(--muted);font-size:12px;line-height:1.4;margin-top:2px}
+dd{margin:0;font:13.5px/1.5 var(--mono);word-break:break-word;min-width:0;font-variant-numeric:tabular-nums}
+.hint{color:var(--muted);font-size:13px;margin:4px 0 0}
+.actions{display:flex;flex-wrap:wrap;gap:8px;padding:10px 0}
+.loading{color:var(--muted)}
+@media (max-width:600px){.row{grid-template-columns:minmax(0,1fr)}.fp button{margin-left:0}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Что о тебе видит любой сайт</h1>
+    <p class="lead">Всё ниже эта страница собрала сама, обычным JavaScript и без всяких разрешений. Любой сайт может сделать то же самое. Открой файл в обычном браузере и в защищённом профиле и сравни отпечаток: если он одинаковый при каждом открытии, по нему тебя можно узнавать без куки.</p>
+    <div class="fp">
+      <span class="label">Отпечаток</span>
+      <code id="fp">считаю…</code>
+      <span class="score" id="score"></span>
+      <button id="copy" type="button">Скопировать всё</button>
+    </div>
+    <div class="signs" id="signs"></div>
+  </header>
+
+  <main id="sections" class="wrap" style="padding:0;max-width:none"><p class="loading">Собираю данные…</p></main>
+
+  <section class="card" id="net">
+    <h2>Сеть</h2>
+    <p class="hint">Эти две проверки обращаются к внешним серверам (ipwho.is и STUN-сервер Google), поэтому запускаются только по кнопке.</p>
+    <div class="actions">
+      <button id="btn-ip" type="button">Узнать мой IP</button>
+      <button id="btn-rtc" type="button">Проверить утечку через WebRTC</button>
+    </div>
+    <dl id="net-dl"></dl>
+  </section>
+</div>
+
+<script>
+(async () => {
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const n = navigator;
+
+  // ---------- хранилище строк ----------
+  const S = {}, order = [];
+  const VOLATILE = new Set(['Текущее время','Положение окна','Страниц в истории вкладки','Откуда пришёл (referrer)','Точность таймера','Квота хранилища']);
+  function fmt(v){
+    if (v === undefined || v === null || v === '') return '— (не отдаёт)';
+    if (typeof v === 'boolean') return v ? 'да' : 'нет';
+    if (Array.isArray(v)) return v.length ? v.join(', ') : '— (пусто)';
+    return String(v);
+  }
+  function add(sec, key, val, note){
+    if (!S[sec]) { S[sec] = []; order.push(sec); }
+    S[sec].push({ key, val: fmt(val), note });
+  }
+  const timeout = (p, ms, fb) => Promise.race([
+    Promise.resolve(p).catch(() => fb),
+    new Promise(r => setTimeout(() => r(fb), ms))
+  ]);
+
+  // ---------- хеш (cyrb53) ----------
+  function hash(str){
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < str.length; i++){
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0');
+  }
+
+  // ---------- отдельные проверки ----------
+  function canvasFp(){
+    try {
+      const c = document.createElement('canvas'); c.width = 280; c.height = 60;
+      const x = c.getContext('2d');
+      x.textBaseline = 'top'; x.font = '16px Arial';
+      x.fillStyle = '#f60'; x.fillRect(100, 5, 80, 30);
+      x.fillStyle = '#069'; x.fillText('Отпечаток, fingerprint 😃', 4, 10);
+      x.fillStyle = 'rgba(102,204,0,.7)'; x.fillText('Отпечаток, fingerprint 😃', 8, 22);
+      const g = x.createLinearGradient(0, 0, 280, 0); g.addColorStop(0, 'red'); g.addColorStop(1, 'blue');
+      x.fillStyle = g; x.beginPath(); x.arc(240, 30, 20, 0, Math.PI * 2); x.fill();
+      const d = x.getImageData(0, 0, c.width, c.height).data;
+      let same = true;
+      for (let i = 4; i < d.length; i += 4){
+        if (d[i] !== d[0] || d[i+1] !== d[1] || d[i+2] !== d[2] || d[i+3] !== d[3]) { same = false; break; }
+      }
+      if (same) return { blocked: true, text: 'заблокирован: сайт получает пустую картинку' };
+      return { blocked: false, text: 'читается, хеш ' + hash(c.toDataURL()) };
+    } catch (e) { return { blocked: true, text: 'заблокирован: ' + e.message }; }
+  }
+
+  function webglInfo(){
+    try {
+      const gl = document.createElement('canvas').getContext('webgl');
+      if (!gl) return { vendor: 'WebGL выключен' };
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      return {
+        vendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
+        renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+        version: gl.getParameter(gl.VERSION),
+        maxTex: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+        ext: (gl.getSupportedExtensions() || []).length
+      };
+    } catch (e) { return { vendor: 'ошибка: ' + e.message }; }
+  }
+
+  async function audioFp(){
+    const C = window.OfflineAudioContext;
+    if (!C) return undefined;
+    const ctx = new C(1, 5000, 44100);
+    const osc = ctx.createOscillator(); osc.type = 'triangle'; osc.frequency.value = 10000;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -50; comp.knee.value = 40; comp.ratio.value = 12; comp.attack.value = 0; comp.release.value = 0.25;
+    osc.connect(comp); comp.connect(ctx.destination); osc.start(0);
+    const buf = await ctx.startRendering();
+    const data = buf.getChannelData(0);
+    let sum = 0; for (let i = 4500; i < 5000; i++) sum += Math.abs(data[i]);
+    return sum.toFixed(10);
+  }
+
+  function getVoices(){
+    return new Promise(r => {
+      if (!('speechSynthesis' in window)) return r(undefined);
+      const v = speechSynthesis.getVoices();
+      if (v.length) return r(v);
+      speechSynthesis.onvoiceschanged = () => r(speechSynthesis.getVoices());
+      setTimeout(() => r(speechSynthesis.getVoices()), 1500);
+    });
+  }
+
+  const FONTS = ['Arial','Arial Black','Bahnschrift','Calibri','Calibri Light','Cambria','Candara','Comic Sans MS','Consolas',
+    'Constantia','Corbel','Courier New','Ebrima','Franklin Gothic Medium','Gabriola','Georgia','Impact','Ink Free',
+    'Javanese Text','Leelawadee UI','Lucida Console','Lucida Sans Unicode','Malgun Gothic','Microsoft Sans Serif',
+    'MS Gothic','MV Boli','Nirmala UI','Palatino Linotype','Segoe Print','Segoe Script','Segoe UI','Segoe UI Emoji',
+    'SimSun','Sitka Text','Sylfaen','Tahoma','Times New Roman','Trebuchet MS','Verdana','Webdings','Wingdings','Yu Gothic',
+    'Aptos','Agency FB','Algerian','Bauhaus 93','Book Antiqua','Bookman Old Style','Century Gothic','Chiller','Curlz MT',
+    'Elephant','Garamond','Jokerman','Monotype Corsiva',
+    'Cascadia Code','JetBrains Mono','Fira Code','Source Code Pro','Hack','Iosevka',
+    'Roboto','Open Sans','Inter','Lato','Montserrat','Noto Sans','PT Sans','PT Serif','Ubuntu','DejaVu Sans','Liberation Sans','Helvetica'];
+
+  function detectFonts(list){
+    const base = ['monospace','sans-serif','serif'];
+    const span = document.createElement('span');
+    span.textContent = 'mmmmmmmmmmlli1WQ@#Жщ';
+    span.style.cssText = 'position:absolute;left:-9999px;top:0;font-size:72px;visibility:hidden;white-space:nowrap';
+    document.body.appendChild(span);
+    const size = () => span.offsetWidth + 'x' + span.offsetHeight;
+    const ref = {};
+    for (const b of base){ span.style.fontFamily = b; ref[b] = size(); }
+    const found = list.filter(f => base.some(b => { span.style.fontFamily = `'${f}',${b}`; return size() !== ref[b]; }));
+    span.remove();
+    return found;
+  }
+
+  function timerRes(){
+    let last = performance.now(), min = Infinity, steps = 0;
+    const end = last + 300;
+    while (steps < 20){
+      const t = performance.now();
+      if (t !== last){ min = Math.min(min, t - last); last = t; steps++; }
+      if (t > end) break;
+    }
+    return min === Infinity ? undefined : +min.toFixed(3);
+  }
+
+  async function perms(){
+    if (!n.permissions) return undefined;
+    const ru = { granted: 'разрешено', denied: 'запрещено', prompt: 'спросит' };
+    const names = { geolocation: 'геолокация', notifications: 'уведомления', camera: 'камера', microphone: 'микрофон' };
+    const out = [];
+    for (const k of Object.keys(names)){
+      try { const s = await n.permissions.query({ name: k }); out.push(`${names[k]}: ${ru[s.state] || s.state}`); }
+      catch { out.push(`${names[k]}: не поддерживается`); }
+    }
+    return out;
+  }
+
+  async function devices(){
+    if (!n.mediaDevices || !n.mediaDevices.enumerateDevices) return undefined;
+    const list = await n.mediaDevices.enumerateDevices();
+    const c = { audioinput: 0, videoinput: 0, audiooutput: 0 };
+    list.forEach(d => { c[d.kind] = (c[d.kind] || 0) + 1; });
+    return `микрофонов ${c.audioinput}, камер ${c.videoinput}, выходов звука ${c.audiooutput}`;
+  }
+
+  // ---------- сбор ----------
+  try {
+    let sec = 'Браузер и система';
+    add(sec, 'User-Agent', n.userAgent, 'версия браузера и Windows, уходит с каждым запросом');
+    add(sec, 'Платформа', n.platform);
+    add(sec, 'oscpu', n.oscpu, 'есть только в Firefox');
+    add(sec, 'Ядер процессора', n.hardwareConcurrency);
+    add(sec, 'Оперативная память, ГБ', n.deviceMemory, 'в Firefox нет');
+    add(sec, 'Точек касания', n.maxTouchPoints, '0 — сенсорного экрана нет');
+    add(sec, 'Управляется программой (webdriver)', n.webdriver);
+    add(sec, 'Встроенный просмотр PDF', n.pdfViewerEnabled);
+    add(sec, 'Плагины', Array.from(n.plugins || []).map(p => p.name));
+
+    sec = 'Язык и время';
+    const ro = Intl.DateTimeFormat().resolvedOptions();
+    const off = -new Date().getTimezoneOffset();
+    const offStr = 'UTC' + (off >= 0 ? '+' : '−') + Math.floor(Math.abs(off) / 60) + (Math.abs(off) % 60 ? ':' + String(Math.abs(off) % 60).padStart(2, '0') : '');
+    const langs = n.languages && n.languages.length ? [...n.languages] : [n.language];
+    add(sec, 'Языки', langs, 'по ним видно родной язык');
+    add(sec, 'Часовой пояс', ro.timeZone, 'сайты сверяют его со страной IP: не совпало — похоже на VPN');
+    add(sec, 'Смещение от UTC', offStr);
+    add(sec, 'Локаль форматирования', ro.locale);
+    add(sec, 'Число 1234567,89 выглядит так', (1234567.89).toLocaleString());
+    add(sec, 'Текущее время', new Date().toString());
+    const vs = await timeout(getVoices(), 2000, undefined);
+    add(sec, 'Голоса синтеза речи', vs && vs.map(v => `${v.name} (${v.lang})`), 'это голоса Windows, по ним видно язык системы');
+
+    sec = 'Экран и окно';
+    const mq = q => matchMedia(q).matches;
+    add(sec, 'Экран', `${screen.width} × ${screen.height}`);
+    add(sec, 'Доступно без панели задач', `${screen.availWidth} × ${screen.availHeight}`);
+    add(sec, 'Глубина цвета', screen.colorDepth + ' бит');
+    add(sec, 'Масштаб (devicePixelRatio)', devicePixelRatio);
+    add(sec, 'Область страницы', `${innerWidth} × ${innerHeight}`, 'при letterboxing округляется до «круглых» чисел');
+    add(sec, 'Окно целиком', `${outerWidth} × ${outerHeight}`);
+    add(sec, 'Положение окна', `x ${screenX}, y ${screenY}`);
+    add(sec, 'Тёмная тема', mq('(prefers-color-scheme: dark)'));
+    add(sec, 'Просит меньше анимаций', mq('(prefers-reduced-motion: reduce)'));
+    add(sec, 'Указатель', mq('(pointer: fine)') ? 'мышь' : mq('(pointer: coarse)') ? 'палец' : 'нет');
+
+    sec = 'Графика и звук';
+    const cv = canvasFp();
+    add(sec, 'Canvas', cv.text, 'одна и та же картинка на разных видеокартах и шрифтах даёт разные пиксели');
+    const gl = webglInfo();
+    add(sec, 'WebGL: производитель', gl.vendor);
+    add(sec, 'WebGL: видеокарта', gl.renderer, 'может выдать модель видеокарты');
+    add(sec, 'WebGL: версия', gl.version);
+    add(sec, 'WebGL: макс. размер текстуры', gl.maxTex);
+    add(sec, 'WebGL: расширений', gl.ext);
+    const au = await timeout(audioFp(), 3000, undefined);
+    add(sec, 'Audio-отпечаток', au, 'обработка звука чуть-чуть отличается от компьютера к компьютеру');
+
+    sec = 'Шрифты';
+    const found = detectFonts(FONTS);
+    add(sec, 'Найдено', `${found.length} из ${FONTS.length} проверенных`);
+    add(sec, 'Какие', found, 'набор шрифтов выдаёт ОС, язык и программы (Office, среды разработки)');
+
+    sec = 'Хранилище, разрешения, прочее';
+    add(sec, 'Куки', n.cookieEnabled);
+    let ls; try { localStorage.setItem('_t', '1'); localStorage.removeItem('_t'); ls = true; } catch { ls = false; }
+    add(sec, 'localStorage', ls);
+    add(sec, 'IndexedDB', !!window.indexedDB);
+    const est = await timeout(n.storage && n.storage.estimate && n.storage.estimate(), 1500, undefined);
+    add(sec, 'Квота хранилища', est && est.quota ? (est.quota / 2 ** 30).toFixed(1) + ' ГБ' : undefined, 'зависит от свободного места на диске');
+    add(sec, 'Do Not Track', n.doNotTrack === '1' ? 'включён' : 'выключен');
+    add(sec, 'Global Privacy Control', n.globalPrivacyControl, 'просьба к сайту «не продавать мои данные»');
+    add(sec, 'Разрешения', await timeout(perms(), 2000, undefined));
+    add(sec, 'Камеры и микрофоны', await timeout(devices(), 2000, undefined), 'считаются без запроса разрешения');
+    const bat = n.getBattery ? await timeout(n.getBattery().then(b => `${Math.round(b.level * 100)}%, ${b.charging ? 'заряжается' : 'от батареи'}`), 1500, undefined) : undefined;
+    add(sec, 'Батарея', bat, 'в Firefox нет');
+    add(sec, 'Тип сети', n.connection && n.connection.effectiveType, 'в Firefox нет');
+    add(sec, 'Страниц в истории вкладки', history.length);
+    add(sec, 'Откуда пришёл (referrer)', document.referrer);
+    const tr = timerRes();
+    add(sec, 'Точность таймера', tr !== undefined ? tr + ' мс' : undefined, 'грубый таймер мешает атакам по времени');
+
+    // ---------- признаки защиты ----------
+    const signs = [];
+    const tzHidden = /^(UTC|Etc\/UTC|Etc\/GMT|GMT|Atlantic\/Reykjavik)$/.test(ro.timeZone || '');
+    signs.push(tzHidden ? ['ok', 'Часовой пояс скрыт (UTC)'] : ['bad', 'Виден часовой пояс: ' + ro.timeZone]);
+    const onlyEn = langs.every(l => /^en/i.test(l));
+    signs.push(onlyEn ? ['ok', 'Родной язык не виден'] : ['bad', 'Видны языки: ' + langs.join(', ')]);
+    signs.push(cv.blocked ? ['ok', 'Canvas заблокирован'] : ['bad', 'Canvas читается']);
+    const gpu = gl.renderer || '';
+    const gpuHidden = !gpu || /^(Mozilla|Generic Renderer)$/i.test(gpu);
+    signs.push(gpuHidden ? ['ok', 'Видеокарта скрыта'] : ['bad', 'Видна видеокарта: ' + (gpu.length > 40 ? gpu.slice(0, 40) + '…' : gpu)]);
+    signs.push(tr >= 16 ? ['ok', `Таймер огрублён (${tr} мс)`] : ['bad', `Точный таймер (${tr} мс)`]);
+    const lb = innerWidth % 100 === 0 && innerHeight % 100 === 0;
+    signs.push(lb ? ['ok', 'Размер окна округлён'] : ['bad', 'Виден точный размер окна']);
+    signs.push(n.globalPrivacyControl ? ['ok', 'GPC включён'] : ['bad', 'GPC выключен']);
+
+    // ---------- вывод ----------
+    const stable = order.map(s => [s, S[s].filter(r => !VOLATILE.has(r.key)).map(r => [r.key, r.val])]);
+    const fp = hash(JSON.stringify(stable));
+    $('#fp').textContent = fp;
+    const okCount = signs.filter(s => s[0] === 'ok').length;
+    $('#score').textContent = `защита: ${okCount} из ${signs.length}`;
+    $('#signs').innerHTML = signs.map(([c, t]) => `<span class="chip ${c}">${c === 'ok' ? '✓' : '✗'} ${esc(t)}</span>`).join('');
+
+    const row = r => `<div class="row"><dt>${esc(r.key)}${r.note ? `<small>${esc(r.note)}</small>` : ''}</dt><dd>${esc(r.val)}</dd></div>`;
+    $('#sections').innerHTML = order.map(s => `<section class="card"><h2>${esc(s)}</h2><dl>${S[s].map(row).join('')}</dl></section>`).join('');
+
+    // ---------- сеть (по кнопке) ----------
+    const NET = new Map();
+    function setNet(key, val, note){
+      NET.set(key, { key, val: fmt(val), note });
+      $('#net-dl').innerHTML = [...NET.values()].map(row).join('');
+    }
+
+    $('#btn-ip').onclick = async () => {
+      setNet('Публичный IP', 'запрашиваю…');
+      try {
+        const r = await fetch('https://ipwho.is/', { cache: 'no-store' });
+        const j = await r.json();
+        if (j.success === false) throw new Error(j.message || 'сервис ответил ошибкой');
+        setNet('Публичный IP', j.ip, 'его видит любой сайт, даже без JavaScript');
+        setNet('Страна и город', [j.country, j.region, j.city].filter(Boolean).join(', '));
+        setNet('Провайдер', j.connection && (j.connection.isp || j.connection.org));
+        const ipTz = j.timezone && j.timezone.id;
+        setNet('Часовой пояс по IP', ipTz && (ipTz === ro.timeZone ? ipTz + ' — совпадает с браузером' : `${ipTz} — в браузере ${ro.timeZone}`), 'несовпадение — частый признак VPN или подмены');
+      } catch (e) {
+        try {
+          const r = await fetch('https://api.ipify.org?format=json', { cache: 'no-store' });
+          setNet('Публичный IP', (await r.json()).ip, 'страну и провайдера узнать не вышло');
+        } catch {
+          setNet('Публичный IP', 'не удалось: запрос заблокирован или нет сети');
+        }
+      }
+    };
+
+    $('#btn-rtc').onclick = async () => {
+      setNet('WebRTC', 'проверяю… (до 5 секунд)');
+      if (!window.RTCPeerConnection) { setNet('WebRTC', 'WebRTC выключен — утечки нет'); return; }
+      try {
+        const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+        const ips = new Map();
+        pc.onicecandidate = e => {
+          if (!e.candidate || !e.candidate.candidate) return;
+          const p = e.candidate.candidate.split(' ');
+          if (p[4]) ips.set(p[4], p[7]);
+        };
+        pc.createDataChannel('x');
+        await pc.setLocalDescription(await pc.createOffer());
+        await new Promise(res => {
+          const t = setTimeout(res, 5000);
+          pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); } };
+        });
+        pc.close();
+        const kind = { host: 'локальный', srflx: 'публичный, через STUN', relay: 'через relay' };
+        const list = [...ips].map(([ip, t]) => `${ip} (${kind[t] || t})`);
+        setNet('WebRTC', list.length ? list : 'адресов не выдал — утечки нет', 'через WebRTC сайт может узнать IP в обход прокси/VPN');
+      } catch (e) {
+        setNet('WebRTC', 'не запустился: ' + e.message);
+      }
+    };
+
+    // ---------- копирование ----------
+    $('#copy').onclick = async () => {
+      let t = `Отпечаток: ${fp}\n` + signs.map(([c, s]) => `${c === 'ok' ? '+' : '-'} ${s}`).join('\n') + '\n';
+      for (const s of order){ t += `\n[${s}]\n` + S[s].map(r => `${r.key}: ${r.val}`).join('\n') + '\n'; }
+      if (NET.size) t += '\n[Сеть]\n' + [...NET.values()].map(r => `${r.key}: ${r.val}`).join('\n') + '\n';
+      const btn = $('#copy'), old = btn.textContent;
+      try { await n.clipboard.writeText(t); btn.textContent = 'Скопировано'; }
+      catch {
+        const ta = document.createElement('textarea'); ta.value = t; document.body.append(ta); ta.select();
+        try { document.execCommand('copy'); btn.textContent = 'Скопировано'; } catch { btn.textContent = 'Не вышло'; }
+        ta.remove();
+      }
+      setTimeout(() => { btn.textContent = old; }, 1500);
+    };
+  } catch (e) {
+    $('#sections').innerHTML = `<p class="loading">Ошибка при сборе данных: ${esc(e.message)}</p>`;
+  }
+})();
+</script>
+</body>
+</html>
